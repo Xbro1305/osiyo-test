@@ -157,6 +157,7 @@ import { ThemeContext, useTheme, useThemed } from "./theme/theme";
 import LoadingScannerPage from "./pages/LoadingScanner";
 import QrOrdersPage from "./pages/QrOrders";
 import WeavingWarehouse from "./pages/WeavingWarehouse";
+import WeavingProduction from "./pages/WeavingProduction";
 import { TRANSLATIONS } from "./i18n/translations";
 import { defaultDateRange, monthCode, todayISO, uid } from "./lib/dates";
 import { exportToCSV } from "./lib/exportCsv";
@@ -223,6 +224,8 @@ function viewToPath(view: any): string {
       return "/printing/archive";
     case "weave_warehouse":
       return "/weaving/warehouse";
+    case "weave_production":
+      return "/weaving/production";
     default:
       // Unknown types from older code paths (e.g. tl.id from a top-link button)
       // map to a generic /view/<type> so navigation still works even if the
@@ -269,6 +272,9 @@ function pathToView(pathname: string): any {
   }
   if (a === "weaving" && b === "warehouse") {
     return { type: "weave_warehouse" };
+  }
+  if (a === "weaving" && b === "production") {
+    return { type: "weave_production" };
   }
   if (a === "view" && b) {
     return { type: decodeURIComponent(b) };
@@ -1863,6 +1869,7 @@ function Shell({ ctx }: CtxProps) {
     if (view.type === "store_sales") return "store.sales";
     if (view.type === "store_payments") return "store.payments";
     if (view.type === "weave_warehouse") return "weaving.warehouse";
+    if (view.type === "weave_production") return "weaving.production";
     return null;
   }
   const viewDept = getViewDepartment(safeView);
@@ -1961,6 +1968,9 @@ function Shell({ ctx }: CtxProps) {
         {/* ===== Weaving sub-views ===== */}
         {safeView.type === "weave_warehouse" && !isOperator && (
           <WeavingWarehouse ctx={ctx} />
+        )}
+        {safeView.type === "weave_production" && !isOperator && (
+          <WeavingProduction ctx={ctx} />
         )}
         {/* Records pileup — admin batch archive page. */}
         {safeView.type === "archive" && !isOperator && (
@@ -3239,6 +3249,14 @@ function WeavingDepartmentHome({
   const { setCurrentView, user } = ctx;
   const t = useT();
   const units = [
+    {
+      id: "weave_production",
+      pageKey: "weaving.production",
+      label: t("weaveHome.production"),
+      desc: t("weaveHome.production.desc"),
+      icon: Factory,
+      color: "bg-orange-500",
+    },
     {
       id: "weave_warehouse",
       pageKey: "weaving.warehouse",

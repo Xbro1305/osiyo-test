@@ -56,7 +56,10 @@ export const PAGES = {
     { key: "store.sales", label: "Sales / Stock Out" },
     { key: "store.payments", label: "Payments Received" },
   ],
-  weaving: [{ key: "weaving.warehouse", label: "Warehouse" }],
+  weaving: [
+    { key: "weaving.production", label: "Production" },
+    { key: "weaving.warehouse", label: "Warehouse" },
+  ],
   stitching: [{ key: "stitching.home", label: "Stitching (placeholder)" }],
 };
 
