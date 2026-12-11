@@ -103,6 +103,15 @@ const hasRoll = (r: ProdRow) => num(r.rollMeters) > 0;
 function monthStart() {
   return todayISO().slice(0, 8) + "01";
 }
+// The whole month that `iso` falls in; the current month runs to today.
+function monthOf(iso: string) {
+  const from = iso.slice(0, 8) + "01";
+  if (from === monthStart()) return { from, to: todayISO() };
+  const d = new Date(from + "T00:00:00Z");
+  d.setUTCMonth(d.getUTCMonth() + 1);
+  d.setUTCDate(0);
+  return { from, to: d.toISOString().slice(0, 10) };
+}
 function upsert(list: ProdRow[], item: ProdRow) {
   return list.some((x) => x.id === item.id)
     ? list.map((x) => (x.id === item.id ? item : x))
@@ -241,12 +250,32 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
   const operator = user?.name || user?.login || "";
 
   const [period, setPeriod] = useState({ from: monthStart(), to: todayISO() });
+  // The page opens on the month of the most recent entry, not blindly on the
+  // current one: entries are typed in after the fact, so early in a month (or
+  // before anyone has started on it) the current month is empty. Nothing is
+  // loaded until that month is known.
+  const [periodReady, setPeriodReady] = useState(false);
   const [rows, setRows] = useState<ProdRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>("data");
 
+  useEffect(() => {
+    let cancelled = false;
+    // The list comes back newest date first, so one row is the latest entry.
+    storage.getAll(KEY, { limit: 1 }).then((latest) => {
+      if (cancelled) return;
+      const date = latest?.[0]?.date;
+      if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)) setPeriod(monthOf(date));
+      setPeriodReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    if (!periodReady) return;
     setLoading(true);
     setError("");
     const list = await storage.getAll(KEY, {
@@ -259,7 +288,7 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
     else setRows((list as ProdRow[]).slice().sort(rowOrder));
     setLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period.from, period.to]);
+  }, [period.from, period.to, periodReady]);
 
   useEffect(() => {
     load();
