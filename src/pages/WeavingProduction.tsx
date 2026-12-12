@@ -57,11 +57,11 @@ interface ProdRow {
 
 const KEY = "rec_weave_prod:";
 
-// Loom ranges per workshop, as in the October workbook: workshop 1 runs looms
-// 1–48, workshop 2 runs 49–89.
+// Loom ranges per workshop, as in the September–December 2026 workbooks:
+// workshop 1 runs looms 1–48, workshop 2 runs 49–94.
 const WORKSHOPS: { id: number; from: number; to: number }[] = [
   { id: 1, from: 1, to: 48 },
-  { id: 2, from: 49, to: 89 },
+  { id: 2, from: 49, to: 94 },
 ];
 const DEFAULT_ARTICLES = ["Бязь (240)", "Поплин (180)"];
 const GRADES = [
