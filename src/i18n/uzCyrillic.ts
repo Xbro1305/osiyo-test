@@ -14,6 +14,15 @@
 const STEMS: [RegExp, string][] = [
   [/^sex/i, "цех"],
   [/^tabel/i, "табель"],
+  [/^oktabr/i, "октябрь"],
+  [/^(sentabr)/i, "сентябрь"],
+  [/^noyabr/i, "ноябрь"],
+  [/^dekabr/i, "декабрь"],
+  [/^yanvar/i, "январь"],
+  [/^fevral/i, "февраль"],
+  [/^aprel/i, "апрель"],
+  [/^iyun/i, "июнь"],
+  [/^iyul/i, "июль"],
   [/^pareto[ʻʼ]?/i, "парето"],
   [/^stansiya/i, "станция"],
   [/^screenshot/i, "скриншот"],
@@ -25,7 +34,7 @@ const STEMS: [RegExp, string][] = [
 const KEEP = /^(Excel|Telegram|[Ff]ishbone|Gray|Tab|Enter|English|selvedge|CSV|PDF|JPG|xlsx|PFMEA|RPN|SING|DES|ENG)(ga|da|dan|ni|ning)?$/;
 
 const PAIRS: Record<string, string> = {
-  "oʻ": "ў", "gʻ": "ғ", sh: "ш", ch: "ч", yo: "ё", yu: "ю", ya: "я", ye: "е", ts: "ц",
+  "oʻ": "ў", "gʻ": "ғ", sh: "ш", ch: "ч", yo: "йо", yu: "ю", ya: "я", ye: "е", ts: "ц",
 };
 const LETTERS: Record<string, string> = {
   a: "а", b: "б", c: "к", d: "д", e: "е", f: "ф", g: "г", h: "ҳ", i: "и", j: "ж",
@@ -39,10 +48,12 @@ function letters(word: string): string {
   let out = "";
   for (let i = 0; i < word.length; ) {
     const two = word.slice(i, i + 2);
-    // "yoʻ" is й + ў, not ё.
+    // "yoʻ" is й + ў, not "йо" + a stray ʻ.
     const pair = word[i + 2] === "ʻ" ? undefined : PAIRS[two.toLowerCase()];
     if (pair) {
-      out += isUpper(two[0]) ? pair.toUpperCase() : pair;
+      // "йо" is two letters: "Yo" → "Йо", "YO" → "ЙО".
+      out += !isUpper(two[0]) ? pair
+        : pair.length > 1 && !isUpper(two[1]) ? pair[0].toUpperCase() + pair.slice(1) : pair.toUpperCase();
       i += 2;
       continue;
     }

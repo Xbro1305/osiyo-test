@@ -295,6 +295,21 @@ export const storage = {
     return true;
   },
 
+  // Save many records of one station at once, and delete the listed ids. Used
+  // by the Excel import. Throws on failure; sending the same rows again is safe.
+  async bulk(prefix: string, rows: { id: string }[], remove: string[] = []): Promise<void> {
+    if (!IS_API_MODE) {
+      for (const r of rows) await this.set(`${prefix}${r.id}`, r);
+      for (const id of remove) await this.delete(`${prefix}${id}`);
+      return;
+    }
+    const path = `${recPath(prefix.slice("rec_".length, -1))}/bulk`;
+    const SIZE = 1000;
+    const post = (body: object) => apiFetch(path, { method: "POST", body: JSON.stringify(body) });
+    for (let i = 0; i < rows.length; i += SIZE) await post({ rows: rows.slice(i, i + SIZE) });
+    for (let i = 0; i < remove.length; i += SIZE) await post({ remove: remove.slice(i, i + SIZE) });
+  },
+
   async list(prefix: string): Promise<string[]> {
     if (!IS_API_MODE) {
       try {

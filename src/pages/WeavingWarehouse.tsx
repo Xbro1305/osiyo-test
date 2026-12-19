@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
   ArrowDownToLine, ArrowUpFromLine, ChevronRight, ClipboardList, Download,
-  Edit2, Loader2, Package, Plus, Search, Trash2, Warehouse, X,
+  Edit2, Loader2, Package, Plus, Rows3, Search, Trash2, Warehouse, X,
 } from "lucide-react";
 
 import { useT } from "../i18n/lang";
@@ -36,6 +36,7 @@ import { todayISO, uid } from "../lib/dates";
 import { exportToCSV } from "../lib/exportCsv";
 import { canEditDepartment } from "../lib/access";
 import type { AppContext } from "../types/app";
+import WeavingRolls from "./WeavingRolls";
 
 // ============== SHAPES ==============
 interface Good { id: string; code: string; name: string; unit?: string }
@@ -232,7 +233,7 @@ function ExportBtn({ onClick }: { onClick: () => void }) {
 }
 
 // ============== PAGE ==============
-type Tab = "stock" | "ops" | "reports" | "dirs";
+type Tab = "rolls" | "stock" | "ops" | "reports" | "dirs";
 
 export default function WeavingWarehouse({ ctx }: { ctx: AppContext }) {
   const t = useT();
@@ -245,7 +246,7 @@ export default function WeavingWarehouse({ ctx }: { ctx: AppContext }) {
   const [stores, setStores] = useState<Store[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<Tab>("stock");
+  const [tab, setTab] = useState<Tab>("rolls");
   // Stock → "open this good's card" hands the good over to the reports tab.
   const [cardGoodId, setCardGoodId] = useState("");
 
@@ -304,6 +305,7 @@ export default function WeavingWarehouse({ ctx }: { ctx: AppContext }) {
   }
 
   const tabs: { id: Tab; label: string; icon: any }[] = [
+    { id: "rolls", label: t("wvr.title"), icon: Rows3 },
     { id: "stock", label: t("wvw.tab.stock"), icon: Package },
     { id: "ops", label: t("wvw.tab.ops"), icon: ClipboardList },
     { id: "reports", label: t("wvw.tab.reports"), icon: ArrowDownToLine },
@@ -347,12 +349,12 @@ export default function WeavingWarehouse({ ctx }: { ctx: AppContext }) {
         </div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      {tab !== "rolls" && <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Stat label={t("wvw.stat.in")} value={fmt(totals.inn)} icon={ArrowDownToLine} color="text-emerald-600" />
         <Stat label={t("wvw.stat.out")} value={fmt(totals.out)} icon={ArrowUpFromLine} color="text-rose-600" />
         <Stat label={t("wvw.stat.balance")} value={fmt(totals.inn - totals.out)} icon={Package} color="text-indigo-600" />
         <Stat label={t("wvw.stat.docs")} value={totals.docs.toLocaleString()} icon={ClipboardList} color="text-slate-500" />
-      </div>
+      </div>}
 
       <div className="bg-white rounded-xl shadow-sm p-1 flex gap-1 overflow-x-auto">
         {tabs.map((x) => (
@@ -368,7 +370,9 @@ export default function WeavingWarehouse({ ctx }: { ctx: AppContext }) {
         ))}
       </div>
 
-      {loading ? (
+      {tab === "rolls" ? (
+        <WeavingRolls canEdit={canEdit} operator={user?.name || user?.login || ""} askConfirm={askConfirm} />
+      ) : loading ? (
         <div className="bg-white rounded-xl shadow-sm p-10 flex justify-center text-slate-400">
           <Loader2 className="animate-spin" />
         </div>

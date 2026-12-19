@@ -23,55 +23,43 @@
 //  per period (dateFrom/dateTo on the server), not all at once: a month is
 //  ~4000 rows.
 //
-//  The October 2026 workbook is brought in by backend/scripts/
-//  import-weaving-prod.js, which derives the same ids, so re-importing a file
-//  updates rows in place.
+//  Workbooks are brought in on the page itself (WeavingImport.tsx), which also
+//  puts the rolls into the warehouse. The edge (кромка) is saved on new rows
+//  and worked out for older ones — see fillEdges() in lib/weaving.ts.
 // ---------------------------------------------------------------------------
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ReactNode } from "react";
 import {
-  BarChart3, ChevronRight, ClipboardList, Download, Edit2, Factory, Layers,
-  Loader2, Plus, Rows3, Trash2, Users, X,
+  BarChart3, ChevronRight, ClipboardList, Download, Edit2, Factory,
+  FileSpreadsheet, Layers, Loader2, Plus, Rows3, Trash2, Users,
 } from "lucide-react";
 
 import { useT } from "../i18n/lang";
 import { storage } from "../lib/storage";
 import { todayISO, uid } from "../lib/dates";
 import { canEditDepartment } from "../lib/access";
+import {
+  DEFAULT_ARTICLES, PROD_KEY, WORKSHOPS, comboKey, ddmm, dmy, fillEdges, fmt,
+  loomsOf, matchesCombo, num, splitCombo, workshopOfLoom,
+} from "../lib/weaving";
+import type { Edge, ProdRow } from "../lib/weaving";
+import { inPeriod, monthOf, thisMonth } from "../lib/period";
+import type { Period } from "../lib/period";
+import { downloadXlsx } from "../lib/xlsx";
+import { FILTER, INPUT, TD, TH } from "./weavingStyles";
+import {
+  ComboSelect, EdgeSelect, ErrorBar, Field, Footer, Modal, PeriodBar, SmallBtn, Stat,
+} from "./weavingUi";
+import WeavingImport from "./WeavingImport";
 import type { AppContext } from "../types/app";
 
-// ============== SHAPES ==============
-interface ProdRow {
-  id: string;
-  date: string; // YYYY-MM-DD
-  workshop: number; // № цеха
-  loom: number; // станок
-  tabel: string; // табельный номер ткача
-  shift?: string; // not shown; only on imported and older rows
-  meters: number;
-  article: string;
-  rollMeters?: number | null; // метр рулона — only on the row a roll came off
-  grade?: string; // сорт — only with a roll
-  notes?: string;
-  operator?: string;
-  createdAt?: string | null;
-}
-
-const KEY = "rec_weave_prod:";
+const KEY = PROD_KEY;
 
 // Off: roll metres, grade and the rolls report are hidden everywhere on the
 // page. Saved values are kept — editing a row carries them over untouched — so
 // turning this back on brings the history back too.
 const ROLLS_ENABLED: boolean = false;
 
-// Loom ranges per workshop, as in the September–December 2026 workbooks:
-// workshop 1 runs looms 1–48, workshop 2 runs 49–94.
-const WORKSHOPS: { id: number; from: number; to: number }[] = [
-  { id: 1, from: 1, to: 48 },
-  { id: 2, from: 49, to: 94 },
-];
-const DEFAULT_ARTICLES = ["Бязь (240)", "Поплин (180)"];
 const GRADES = [
   "1-сорт ёпик кромка",
   "1-сорт очик кромка",
@@ -79,39 +67,9 @@ const GRADES = [
   "2-сорт очик кромка",
 ];
 
-const loomsOf = (workshop: number) => {
-  const w = WORKSHOPS.find((x) => x.id === workshop);
-  if (!w) return [];
-  return Array.from({ length: w.to - w.from + 1 }, (_, i) => w.from + i);
-};
-const workshopOfLoom = (loom: number) =>
-  WORKSHOPS.find((w) => loom >= w.from && loom <= w.to)?.id ?? 0;
-
 // ============== HELPERS ==============
-const INPUT = "w-full p-2.5 border border-slate-300 rounded-lg text-sm";
-const FILTER = "px-2 py-1.5 border border-slate-200 rounded text-sm";
-const TH = "p-2.5 font-medium text-slate-600 whitespace-nowrap";
-const TD = "p-2.5 whitespace-nowrap";
-
-const num = (v: unknown) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
-};
-const fmt = (n: number) => Math.round(n).toLocaleString("ru-RU");
 const hasRoll = (r: ProdRow) => num(r.rollMeters) > 0;
 
-function monthStart() {
-  return todayISO().slice(0, 8) + "01";
-}
-// The whole month that `iso` falls in; the current month runs to today.
-function monthOf(iso: string) {
-  const from = iso.slice(0, 8) + "01";
-  if (from === monthStart()) return { from, to: todayISO() };
-  const d = new Date(from + "T00:00:00Z");
-  d.setUTCMonth(d.getUTCMonth() + 1);
-  d.setUTCDate(0);
-  return { from, to: d.toISOString().slice(0, 10) };
-}
 function upsert(list: ProdRow[], item: ProdRow) {
   return list.some((x) => x.id === item.id)
     ? list.map((x) => (x.id === item.id ? item : x))
@@ -127,119 +85,6 @@ function rowOrder(a: ProdRow, b: ProdRow) {
     String(a.tabel).localeCompare(String(b.tabel), undefined, { numeric: true })
   );
 }
-const ddmm = (iso: string) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "");
-const dmy = (iso: string) =>
-  iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : "";
-
-// xlsx download. exceljs is lazy-loaded so the page does not pay for it until
-// someone exports.
-async function downloadXlsx(
-  filename: string,
-  sheets: { name: string; header: string[]; rows: (string | number | null)[][] }[],
-) {
-  const mod: any = await import("exceljs");
-  const ExcelJS = mod.default || mod;
-  const wb = new ExcelJS.Workbook();
-  for (const s of sheets) {
-    const ws = wb.addWorksheet(s.name.replace(/[:\\/?*[\]]/g, "_").slice(0, 31));
-    ws.addRow(s.header);
-    ws.getRow(1).font = { bold: true };
-    for (const r of s.rows) ws.addRow(r);
-    ws.columns.forEach((c: any, i: number) => {
-      const longest = Math.max(
-        String(s.header[i] ?? "").length,
-        ...s.rows.slice(0, 500).map((r) => String(r[i] ?? "").length),
-      );
-      c.width = Math.min(Math.max(longest + 2, 8), 40);
-    });
-    ws.views = [{ state: "frozen", ySplit: 1 }];
-  }
-  const buf = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buf], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `${filename}_${todayISO()}.xlsx`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
-// ============== SMALL UI ==============
-// Local copies of App.tsx's Modal/Field: importing them from App.tsx would be
-// circular, since App.tsx imports this page to route to it.
-function Modal({ title, onClose, wide, children }: {
-  title: string; onClose: () => void; wide?: boolean; children: ReactNode;
-}) {
-  return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-      <div className={`bg-white rounded-2xl p-5 w-full ${wide ? "max-w-4xl" : "max-w-lg"} max-h-[94vh] overflow-y-auto`}>
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-bold text-lg text-slate-800">{title}</h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600">
-            <X size={20} />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div>
-      <label className="block text-sm font-medium text-slate-700 mb-1">{label}</label>
-      {children}
-    </div>
-  );
-}
-
-function Footer({ onCancel, saving, label }: { onCancel: () => void; saving: boolean; label?: string }) {
-  const t = useT();
-  return (
-    <div className="flex gap-2 pt-2">
-      <button type="button" onClick={onCancel} className="flex-1 py-2.5 border border-slate-300 rounded-lg font-medium">
-        {t("common.cancel")}
-      </button>
-      <button
-        type="submit"
-        disabled={saving}
-        className="flex-1 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-lg font-medium flex items-center justify-center gap-2"
-      >
-        {saving && <Loader2 size={16} className="animate-spin" />}
-        {label || t("common.save")}
-      </button>
-    </div>
-  );
-}
-
-function Stat({ label, value, icon: Icon, color }: { label: string; value: string; icon: any; color: string }) {
-  return (
-    <div className="bg-white rounded-xl p-4 shadow-sm">
-      <div className="flex items-center gap-2 text-xs text-slate-500">
-        <Icon size={14} className={color} /> {label}
-      </div>
-      <div className="text-xl font-bold text-slate-800 mt-1">{value}</div>
-    </div>
-  );
-}
-
-function SmallBtn({ onClick, icon: Icon, children, primary }: {
-  onClick: () => void; icon: any; children: ReactNode; primary?: boolean;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={`px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 ${
-        primary ? "bg-amber-600 hover:bg-amber-700 text-white" : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-      }`}
-    >
-      <Icon size={14} /> {children}
-    </button>
-  );
-}
-
 // ============== PAGE ==============
 type Tab = "data" | "reports";
 
@@ -249,7 +94,7 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
   const canEdit = canEditDepartment(user, "weaving");
   const operator = user?.name || user?.login || "";
 
-  const [period, setPeriod] = useState({ from: monthStart(), to: todayISO() });
+  const [period, setPeriod] = useState<Period>(thisMonth);
   // The page opens on the month of the most recent entry, not blindly on the
   // current one: entries are typed in after the fact, so early in a month (or
   // before anyone has started on it) the current month is empty. Nothing is
@@ -259,6 +104,10 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>("data");
+  const [importing, setImporting] = useState(false);
+  // Which edge each loom was last weaving, to pre-fill the entry forms. Asked
+  // for apart from the period: on the 1st the period has no rows to tell.
+  const [recent, setRecent] = useState<ProdRow[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -269,6 +118,9 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
       if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)) setPeriod(monthOf(date));
       setPeriodReady(true);
     });
+    storage
+      .getAll(KEY, { limit: 1000, fields: "date,loom,edge,grade,rollMeters,source" })
+      .then((list) => !cancelled && setRecent((list || []) as ProdRow[]));
     return () => {
       cancelled = true;
     };
@@ -281,14 +133,16 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
     const list = await storage.getAll(KEY, {
       ...(period.from ? { dateFrom: period.from } : {}),
       ...(period.to ? { dateTo: period.to } : {}),
+      // A year is read for its totals only; skip what they do not need.
+      ...(period.year ? { fields: "date,loom,tabel,meters,article,edge,grade,rollMeters,source" } : {}),
     });
     // getAll answers null — not [] — when the request failed. An empty table
     // for a network error would look like the data had vanished.
     if (!list) setError(t("wvp.loadFailed"));
-    else setRows((list as ProdRow[]).slice().sort(rowOrder));
+    else setRows(fillEdges(list as ProdRow[]).sort(rowOrder));
     setLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period.from, period.to, periodReady]);
+  }, [period.from, period.to, period.year, periodReady]);
 
   useEffect(() => {
     load();
@@ -301,12 +155,17 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
     return [...s];
   }, [rows]);
 
-  const inPeriod = (r: ProdRow) =>
-    (!period.from || r.date >= period.from) && (!period.to || r.date <= period.to);
+  const combos = useMemo(() => combosOf(rows), [rows]);
+  const loomEdges = useMemo(() => {
+    const out: Record<number, Edge> = {};
+    const all = [...fillEdges(recent), ...rows].sort((a, b) => a.date.localeCompare(b.date));
+    for (const r of all) if (r.edge) out[num(r.loom)] = r.edge;
+    return out;
+  }, [recent, rows]);
 
   async function saveRows(list: ProdRow[]) {
     for (const r of list) await storage.set(`${KEY}${r.id}`, r);
-    setRows((prev) => list.filter(inPeriod).reduce(upsert, prev).sort(rowOrder));
+    setRows((prev) => list.filter((r) => inPeriod(period, r.date)).reduce(upsert, prev).sort(rowOrder));
   }
   async function removeRows(ids: string[]) {
     for (const id of ids) await storage.delete(`${KEY}${id}`);
@@ -332,7 +191,7 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
       if (hasRoll(r)) rolls++;
       tabels.add(r.tabel);
     }
-    return { meters, rolls, tabels: tabels.size, entries: rows.length };
+    return { meters, rolls, tabels: tabels.size };
   }, [rows]);
 
   const tabs: { id: Tab; label: string; icon: any }[] = [
@@ -368,93 +227,110 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm p-3 flex flex-wrap items-end gap-3">
-        <label className="text-xs text-slate-500">
-          {t("wvp.period.from")}
-          <input
-            type="date"
-            value={period.from}
-            onChange={(e) => setPeriod((p) => ({ ...p, from: e.target.value }))}
-            className={`${FILTER} block mt-0.5`}
-          />
-        </label>
-        <label className="text-xs text-slate-500">
-          {t("wvp.period.to")}
-          <input
-            type="date"
-            value={period.to}
-            onChange={(e) => setPeriod((p) => ({ ...p, to: e.target.value }))}
-            className={`${FILTER} block mt-0.5`}
-          />
-        </label>
-        <div className="flex gap-1 flex-wrap">
-          <button className={`${FILTER} hover:bg-slate-50`} onClick={() => setPeriod({ from: todayISO(), to: todayISO() })}>
-            {t("wvp.period.today")}
-          </button>
-          <button className={`${FILTER} hover:bg-slate-50`} onClick={() => setPeriod({ from: monthStart(), to: todayISO() })}>
-            {t("wvp.period.month")}
-          </button>
-          <button
-            className={`${FILTER} hover:bg-slate-50`}
-            onClick={() => {
-              const d = new Date(monthStart() + "T00:00:00Z");
-              d.setUTCMonth(d.getUTCMonth() - 1);
-              const from = d.toISOString().slice(0, 10);
-              d.setUTCMonth(d.getUTCMonth() + 1);
-              d.setUTCDate(0);
-              setPeriod({ from, to: d.toISOString().slice(0, 10) });
-            }}
-          >
-            {t("wvp.period.prevMonth")}
-          </button>
-        </div>
-      </div>
+      <PeriodBar period={period} setPeriod={setPeriod} />
 
-      {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 text-sm flex items-center justify-between gap-3">
-          <span>{error}</span>
-          <button onClick={load} className="underline font-medium whitespace-nowrap">
-            {t("wvw.retry")}
-          </button>
-        </div>
-      )}
+      <ErrorBar error={error} onRetry={load} />
 
-      <div className={`grid grid-cols-2 gap-3 ${ROLLS_ENABLED ? "md:grid-cols-4" : "md:grid-cols-3"}`}>
+      <div className={`grid grid-cols-2 gap-3 ${ROLLS_ENABLED ? "md:grid-cols-3" : ""}`}>
         <Stat label={t("wvp.stat.meters")} value={fmt(totals.meters)} icon={Layers} color="text-amber-600" />
         {ROLLS_ENABLED && (
           <Stat label={t("wvp.stat.rolls")} value={fmt(totals.rolls)} icon={Rows3} color="text-indigo-600" />
         )}
         <Stat label={t("wvp.stat.weavers")} value={fmt(totals.tabels)} icon={Users} color="text-emerald-600" />
-        <Stat label={t("wvp.stat.entries")} value={fmt(totals.entries)} icon={ClipboardList} color="text-slate-500" />
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm p-1 flex gap-1 overflow-x-auto">
-        {tabs.map((x) => (
-          <button
-            key={x.id}
-            onClick={() => setTab(x.id)}
-            className={`px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 whitespace-nowrap ${
-              tab === x.id ? "bg-amber-600 text-white" : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            <x.icon size={15} /> {x.label}
-          </button>
-        ))}
-      </div>
+      {!period.year && (
+        <div className="bg-white rounded-xl shadow-sm p-1 flex gap-1 overflow-x-auto">
+          {tabs.map((x) => (
+            <button
+              key={x.id}
+              onClick={() => setTab(x.id)}
+              className={`px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 whitespace-nowrap ${
+                tab === x.id ? "bg-amber-600 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <x.icon size={15} /> {x.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {loading ? (
         <div className="bg-white rounded-xl shadow-sm p-10 flex justify-center text-slate-400">
           <Loader2 className="animate-spin" />
         </div>
+      ) : period.year ? (
+        <MonthsTable rows={rows} combos={combos} onOpen={(m) => setPeriod(monthOf(`${m}-01`))} />
       ) : tab === "data" ? (
         <DataTab
-          rows={rows} articles={articles} canEdit={canEdit} operator={operator}
+          rows={rows} articles={articles} combos={combos} loomEdges={loomEdges} canEdit={canEdit} operator={operator}
           onSave={saveRows} onRemove={removeRows} onDelete={deleteRow}
-          askConfirm={askConfirm}
+          askConfirm={askConfirm} onImport={() => setImporting(true)}
         />
       ) : (
-        <ReportsTab rows={rows} articles={articles} />
+        <ReportsTab rows={rows} combos={combos} />
       )}
+      {importing && (
+        <WeavingImport
+          operator={operator}
+          onClose={() => setImporting(false)}
+          onDone={(lastDate) => {
+            const p = monthOf(lastDate);
+            if (p.from === period.from && p.to === period.to && !period.year) load();
+            else setPeriod(p);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// The article + edge pairs present, articles in order, closed edge first.
+function combosOf(rows: ProdRow[]) {
+  return [...new Set(rows.map((r) => comboKey(r.article, r.edge)))].sort(numericSort);
+}
+function useComboLabel() {
+  const t = useT();
+  return (key: string) => {
+    const { article, edge } = splitCombo(key);
+    return `${article} · ${t(`wvp.edge.${edge || "none"}`)}`;
+  };
+}
+
+// ============== THIS YEAR, BY MONTH ==============
+function MonthsTable({ rows, combos, onOpen }: {
+  rows: ProdRow[]; combos: string[]; onOpen: (month: string) => void;
+}) {
+  const t = useT();
+  const comboLabel = useComboLabel();
+  const p = useMemo(
+    () => pivot(rows, (r) => r.date.slice(0, 7), (r) => comboKey(r.article, r.edge), (r) => num(r.meters)),
+    [rows],
+  );
+  const extra = useHeadcount(rows, (r) => r.date.slice(0, 7));
+  const monthLabel = (m: string) => `${t(`wvp.month.${Number(m.slice(5))}`)} ${m.slice(0, 4)}`;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex justify-end">
+        <SmallBtn
+          icon={Download}
+          onClick={() => {
+            if (!p.rowKeys.length) return alert(t("wvp.nothingToExport"));
+            downloadXlsx("weaving_by_month", [pivotSheet(t("wvp.period.year"), {
+              p: { ...p, colKeys: combos }, rowHead: t("wvp.month"), rowLabel: monthLabel, colLabel: comboLabel, extra,
+            }, t("wvp.total"))]);
+          }}
+        >
+          {t("common.export")}
+        </SmallBtn>
+      </div>
+      <div className="bg-white rounded-xl shadow-sm overflow-auto">
+        <PivotTable
+          p={{ ...p, colKeys: combos }} rowHead={t("wvp.month")} rowLabel={monthLabel}
+          colLabel={comboLabel} extra={extra} onRow={onOpen}
+        />
+      </div>
     </div>
   );
 }
@@ -462,15 +338,18 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
 // ============== DATA ==============
 const PAGE = 300;
 
-function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete, askConfirm }: {
+function DataTab({ rows, articles, combos, loomEdges, canEdit, operator, onSave, onRemove, onDelete, askConfirm, onImport }: {
   rows: ProdRow[];
   articles: string[];
+  combos: string[];
+  loomEdges: Record<number, Edge>;
   canEdit: boolean;
   operator: string;
   onSave: (rows: ProdRow[]) => Promise<void>;
   onRemove: (ids: string[]) => Promise<void>;
   onDelete: (r: ProdRow) => void;
   askConfirm: AppContext["askConfirm"];
+  onImport: () => void;
 }) {
   const t = useT();
   const [f, setF] = useState({ workshop: "", loom: "", tabel: "", article: "", rollsOnly: false });
@@ -485,7 +364,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
           (!f.workshop || String(r.workshop) === f.workshop) &&
           (!f.loom || String(r.loom) === f.loom.trim()) &&
           (!f.tabel || String(r.tabel) === f.tabel.trim()) &&
-          (!f.article || r.article === f.article) &&
+          matchesCombo(f.article, r) &&
           (!f.rollsOnly || hasRoll(r)),
       ),
     [rows, f],
@@ -502,7 +381,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
   function blank(): ProdRow {
     return {
       id: uid(), date: todayISO(), workshop: 1, loom: 0, tabel: "",
-      meters: 0, article: DEFAULT_ARTICLES[0], rollMeters: null, grade: "",
+      meters: 0, article: DEFAULT_ARTICLES[0], edge: "", rollMeters: null, grade: "",
       notes: "", operator, createdAt: new Date().toISOString(),
     };
   }
@@ -512,13 +391,14 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
     // Same columns, same order as the "Дневной" sheet of the workbook.
     downloadXlsx("weaving_production", [{
       name: t("wvp.tab.data"),
-      header: [t("wvp.date"), t("wvp.workshop"), t("wvp.loom"), t("wvp.tabel"), t("wvp.meters"), t("wvp.article"),
+      header: [t("wvp.date"), t("wvp.workshop"), t("wvp.loom"), t("wvp.tabel"), t("wvp.meters"), t("wvp.article"), t("wvp.edge"),
         ...(ROLLS_ENABLED ? [t("wvp.rollMeters"), t("wvp.grade")] : [])],
       rows: filtered
         .slice()
         // Oldest day first, as in the workbook; same order inside a day.
         .sort((a, b) => a.date.localeCompare(b.date) || rowOrder(a, b))
         .map((r) => [dmy(r.date), r.workshop, r.loom, num(r.tabel) || r.tabel, num(r.meters), r.article,
+          r.edge ? t(`wvp.edge.${r.edge}`) : null,
           ...(ROLLS_ENABLED ? [hasRoll(r) ? num(r.rollMeters) : null, r.grade || null] : [])]),
     }]);
   }
@@ -540,10 +420,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
           value={f.tabel} onChange={(e) => setF({ ...f, tabel: e.target.value })}
           placeholder={t("wvp.tabel")} inputMode="numeric" className={`${FILTER} w-24`}
         />
-        <select value={f.article} onChange={(e) => setF({ ...f, article: e.target.value })} className={FILTER}>
-          <option value="">{t("wvp.allArticles")}</option>
-          {articles.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
+        <ComboSelect combos={combos} value={f.article} onChange={(article) => setF({ ...f, article })} />
         {ROLLS_ENABLED && (
           <label className="text-sm text-slate-600 flex items-center gap-1.5">
             <input type="checkbox" checked={f.rollsOnly} onChange={(e) => setF({ ...f, rollsOnly: e.target.checked })} />
@@ -555,6 +432,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
           <>
             <SmallBtn primary icon={Rows3} onClick={() => setSheet(true)}>{t("wvp.tabelSheet")}</SmallBtn>
             <SmallBtn icon={Plus} onClick={() => setEditing(blank())}>{t("wvp.addRow")}</SmallBtn>
+            <SmallBtn icon={FileSpreadsheet} onClick={onImport}>{t("wvi.button")}</SmallBtn>
           </>
         )}
         <SmallBtn icon={Download} onClick={exportRows}>{t("common.export")}</SmallBtn>
@@ -570,6 +448,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
               <th className={TH}>{t("wvp.tabel")}</th>
               <th className={`${TH} text-right`}>{t("wvp.meters")}</th>
               <th className={TH}>{t("wvp.article")}</th>
+              <th className={TH}>{t("wvp.edge")}</th>
               {ROLLS_ENABLED && <th className={`${TH} text-right`}>{t("wvp.rollMeters")}</th>}
               {ROLLS_ENABLED && <th className={TH}>{t("wvp.grade")}</th>}
               {canEdit && <th className={TH} />}
@@ -584,6 +463,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
                 <td className={TD}>{r.tabel}</td>
                 <td className={`${TD} text-right font-medium`}>{fmt(num(r.meters))}</td>
                 <td className={TD}>{r.article}</td>
+                <td className={TD}>{r.edge ? t(`wvp.edge.${r.edge}`) : "—"}</td>
                 {ROLLS_ENABLED && <td className={`${TD} text-right`}>{hasRoll(r) ? fmt(num(r.rollMeters)) : ""}</td>}
                 {ROLLS_ENABLED && <td className={`${TD} text-xs text-slate-600`}>{r.grade}</td>}
                 {canEdit && (
@@ -600,7 +480,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
             ))}
             {!filtered.length && (
               <tr>
-                <td colSpan={9} className="p-8 text-center text-slate-400">{t("wvp.empty")}</td>
+                <td colSpan={10} className="p-8 text-center text-slate-400">{t("wvp.empty")}</td>
               </tr>
             )}
           </tbody>
@@ -611,7 +491,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
                   {t("wvp.total")} · {fmt(filtered.length)} {t("wvp.rowsWord")}
                 </td>
                 <td className={`${TD} text-right`}>{fmt(sum.m)}</td>
-                <td className={TD} />
+                <td className={TD} colSpan={2} />
                 {ROLLS_ENABLED && <td className={`${TD} text-right`}>{fmt(sum.rm)}</td>}
                 {ROLLS_ENABLED && <td className={TD}>{fmt(sum.rolls)} {t("wvp.rollsWord")}</td>}
                 {canEdit && <td />}
@@ -632,6 +512,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
         <RowForm
           initial={editing}
           articles={articles}
+          loomEdges={loomEdges}
           onCancel={() => setEditing(null)}
           onSave={async (r) => {
             await onSave([r]);
@@ -643,6 +524,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
         <TabelSheet
           rows={rows}
           articles={articles}
+          loomEdges={loomEdges}
           operator={operator}
           askConfirm={askConfirm}
           onCancel={() => setSheet(false)}
@@ -658,9 +540,10 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
 }
 
 // ============== SINGLE ROW FORM ==============
-function RowForm({ initial, articles, onCancel, onSave }: {
+function RowForm({ initial, articles, loomEdges, onCancel, onSave }: {
   initial: ProdRow;
   articles: string[];
+  loomEdges: Record<number, Edge>;
   onCancel: () => void;
   onSave: (r: ProdRow) => Promise<void>;
 }) {
@@ -672,7 +555,7 @@ function RowForm({ initial, articles, onCancel, onSave }: {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!r.date || !r.loom || !String(r.tabel).trim() || num(r.meters) <= 0 || !r.article) {
+    if (!r.date || !r.loom || !String(r.tabel).trim() || num(r.meters) <= 0 || !r.article || !r.edge) {
       setErr(t("wvp.err.required"));
       return;
     }
@@ -715,7 +598,10 @@ function RowForm({ initial, articles, onCancel, onSave }: {
             </select>
           </Field>
           <Field label={t("wvp.loom")}>
-            <select value={r.loom || ""} onChange={(e) => set({ loom: num(e.target.value) })} className={INPUT}>
+            <select value={r.loom || ""} onChange={(e) => {
+                const loom = num(e.target.value);
+                set({ loom, edge: loomEdges[loom] || r.edge });
+              }} className={INPUT}>
               <option value="">—</option>
               {loomsOf(r.workshop).map((l) => <option key={l} value={l}>{l}</option>)}
             </select>
@@ -735,14 +621,15 @@ function RowForm({ initial, articles, onCancel, onSave }: {
               value={r.meters || ""} onChange={(e) => set({ meters: num(e.target.value) })} className={INPUT}
             />
           </Field>
-          <div className="col-span-2">
-            <Field label={t("wvp.article")}>
-              <input list="wvp-articles" value={r.article} onChange={(e) => set({ article: e.target.value })} className={INPUT} />
-              <datalist id="wvp-articles">
-                {articles.map((a) => <option key={a} value={a} />)}
-              </datalist>
-            </Field>
-          </div>
+          <Field label={t("wvp.article")}>
+            <input list="wvp-articles" value={r.article} onChange={(e) => set({ article: e.target.value })} className={INPUT} />
+            <datalist id="wvp-articles">
+              {articles.map((a) => <option key={a} value={a} />)}
+            </datalist>
+          </Field>
+          <Field label={t("wvp.edge")}>
+            <EdgeSelect value={r.edge || ""} onChange={(edge) => set({ edge })} className={INPUT} />
+          </Field>
           {ROLLS_ENABLED && (
             <>
               <Field label={t("wvp.rollMeters")}>
@@ -782,11 +669,12 @@ function RowForm({ initial, articles, onCancel, onSave }: {
 // pre-filled with what is already saved for that weaver and day, so it is also
 // how a day is corrected: change a figure and save, clear the metres to delete
 // the row.
-type Line = { id?: string; meters: string; article: string; rollMeters: string; grade: string };
+type Line = { id?: string; meters: string; article: string; edge: Edge; rollMeters: string; grade: string };
 
-function TabelSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: {
+function TabelSheet({ rows, articles, loomEdges, operator, askConfirm, onCancel, onSave }: {
   rows: ProdRow[];
   articles: string[];
+  loomEdges: Record<number, Edge>;
   operator: string;
   askConfirm: AppContext["askConfirm"];
   onCancel: () => void;
@@ -827,12 +715,13 @@ function TabelSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
       out[l] = r
         ? {
             id: r.id, meters: String(num(r.meters) || ""), article: r.article,
+            edge: r.edge || "",
             rollMeters: hasRoll(r) ? String(num(r.rollMeters)) : "", grade: r.grade || "",
           }
-        : { meters: "", article: "", rollMeters: "", grade: "" };
+        : { meters: "", article: "", edge: loomEdges[l] || "", rollMeters: "", grade: "" };
     }
     return out;
-  }, [existing, workshop]);
+  }, [existing, workshop, loomEdges]);
   const lines: Record<number, Line> = useMemo(
     () => (edits.head === head ? { ...seed, ...edits.lines } : seed),
     [edits, head, seed],
@@ -863,6 +752,10 @@ function TabelSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
         if (l.id) remove.push(l.id);
         continue;
       }
+      if (!l.edge) {
+        setErr(`${t("wvp.loom")} ${loom}: ${t("wvp.err.edge")}`);
+        return;
+      }
       const roll = num(l.rollMeters);
       if (ROLLS_ENABLED && roll > 0 && !l.grade) {
         setErr(`${t("wvp.loom")} ${loom}: ${t("wvp.err.grade")}`);
@@ -876,6 +769,7 @@ function TabelSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
         tabel: tabel.trim(),
         meters,
         article: l.article || article,
+        edge: l.edge,
         rollMeters: roll > 0 ? roll : null,
         grade: roll > 0 ? l.grade : "",
         operator: prev?.operator || operator,
@@ -946,13 +840,14 @@ function TabelSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
                 <th className={TH}>{t("wvp.loom")}</th>
                 <th className={TH}>{t("wvp.meters")}</th>
                 <th className={TH}>{t("wvp.article")}</th>
+                <th className={TH}>{t("wvp.edge")}</th>
                 {ROLLS_ENABLED && <th className={TH}>{t("wvp.rollMeters")}</th>}
                 {ROLLS_ENABLED && <th className={TH}>{t("wvp.grade")}</th>}
               </tr>
             </thead>
             <tbody>
               {loomsOf(workshop).map((loom) => {
-                const l = lines[loom] || { meters: "", article: "", rollMeters: "", grade: "" };
+                const l = lines[loom] || { meters: "", article: "", edge: "" as Edge, rollMeters: "", grade: "" };
                 const on = num(l.meters) > 0;
                 return (
                   <tr key={loom} className={`border-t border-slate-100 ${on ? "bg-amber-50/50" : ""}`}>
@@ -972,6 +867,9 @@ function TabelSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
                         <option value="">{article}</option>
                         {articles.filter((a) => a !== article).map((a) => <option key={a} value={a}>{a}</option>)}
                       </select>
+                    </td>
+                    <td className="px-1 py-1 w-32">
+                      <EdgeSelect value={l.edge} onChange={(edge) => setLine(loom, { edge })} className={SMALL} tabIndex={-1} />
                     </td>
                     {ROLLS_ENABLED && (
                       <>
@@ -1054,13 +952,58 @@ function pivot(rows: ProdRow[], rowOf: (r: ProdRow) => string, colOf: (r: ProdRo
 }
 const at = (p: Pivot, r: string, c: string) => p.cell.get(`${r}\u0000${c}`) || 0;
 
-function ReportsTab({ rows, articles }: { rows: ProdRow[]; articles: string[] }) {
+// Extra columns between the row label and the metres.
+type Extra = { label: string; of: (rowKey: string) => number; total: number };
+type View = {
+  p: Pivot; rowHead: string; rowLabel: (k: string) => string; colLabel: (k: string) => string; extra?: Extra[];
+};
+
+// How many weavers and how many looms worked in each row of a report. The
+// total counts each of them once, however many rows they appear in.
+function useHeadcount(rows: ProdRow[], rowOf: (r: ProdRow) => string): Extra[] {
+  const t = useT();
+  const weavers = new Map<string, Set<string>>();
+  const looms = new Map<string, Set<string>>();
+  const put = (m: Map<string, Set<string>>, k: string, v: string) => {
+    const x = m.get(k);
+    if (x) x.add(v);
+    else m.set(k, new Set([v]));
+  };
+  for (const r of rows) {
+    if (!num(r.meters)) continue;
+    for (const k of [rowOf(r), ""]) {
+      put(weavers, k, String(r.tabel));
+      put(looms, k, String(r.loom));
+    }
+  }
+  const col = (label: string, m: Map<string, Set<string>>): Extra => ({
+    label, of: (k) => m.get(k)?.size || 0, total: m.get("")?.size || 0,
+  });
+  return [col(t("wvp.weaversCount"), weavers), col(t("wvp.loomsCount"), looms)];
+}
+
+function pivotSheet(name: string, { p, rowHead, rowLabel, colLabel, extra = [] }: View, total: string) {
+  return {
+    name,
+    header: [rowHead, ...extra.map((x) => x.label), ...p.colKeys.map(colLabel), total],
+    rows: [
+      ...p.rowKeys.map((rk) => [rowLabel(rk), ...extra.map((x) => x.of(rk)),
+        ...p.colKeys.map((ck) => at(p, rk, ck) || null), p.rowTotal.get(rk) || 0]),
+      [total, ...extra.map((x) => x.total), ...p.colKeys.map((ck) => p.colTotal.get(ck) || 0), p.grand],
+    ],
+  };
+}
+
+function ReportsTab({ rows, combos }: { rows: ProdRow[]; combos: string[] }) {
   const t = useT();
   const [report, setReport] = useState<ReportId>("byDate");
   const [article, setArticle] = useState("");
 
-  const src = useMemo(() => (article ? rows.filter((r) => r.article === article) : rows), [rows, article]);
+  const src = useMemo(() => rows.filter((r) => matchesCombo(article, r)), [rows, article]);
   const meters = (r: ProdRow) => num(r.meters);
+  const combo = (r: ProdRow) => comboKey(r.article, r.edge);
+  const comboLabel = useComboLabel();
+  const headcount = useHeadcount(src, (r) => r.date);
 
   const reports: { id: ReportId; label: string }[] = [
     { id: "byDate", label: t("wvp.rep.byDate") },
@@ -1072,16 +1015,16 @@ function ReportsTab({ rows, articles }: { rows: ProdRow[]; articles: string[] })
   ];
 
   // Each report: a pivot plus how to label its rows and columns.
-  const view = useMemo(() => {
+  const view = useMemo((): View | null => {
     switch (report) {
       case "byDate":
-        return { p: pivot(src, (r) => r.date, (r) => r.article, meters), rowHead: t("wvp.date"), rowLabel: dmy, colLabel: (c: string) => c };
+        return { p: pivot(src, (r) => r.date, combo, meters), rowHead: t("wvp.date"), rowLabel: dmy, colLabel: comboLabel };
       case "byTabel":
         return { p: pivot(src, (r) => String(r.tabel), (r) => r.date, meters), rowHead: t("wvp.tabel"), rowLabel: (s: string) => s, colLabel: ddmm };
       case "byWorkshop":
-        return { p: pivot(src, (r) => String(r.workshop), (r) => r.article, meters), rowHead: t("wvp.workshop"), rowLabel: (s: string) => s, colLabel: (c: string) => c };
+        return { p: pivot(src, (r) => String(r.workshop), combo, meters), rowHead: t("wvp.workshop"), rowLabel: (s: string) => s, colLabel: comboLabel };
       case "byLoom":
-        return { p: pivot(src, (r) => String(r.loom), (r) => r.article, meters), rowHead: t("wvp.loom"), rowLabel: (s: string) => s, colLabel: (c: string) => c };
+        return { p: pivot(src, (r) => String(r.loom), combo, meters), rowHead: t("wvp.loom"), rowLabel: (s: string) => s, colLabel: comboLabel };
       case "loomByDate":
         return { p: pivot(src, (r) => String(r.loom), (r) => r.date, meters), rowHead: t("wvp.loom"), rowLabel: (s: string) => s, colLabel: ddmm };
       default:
@@ -1118,16 +1061,10 @@ function ReportsTab({ rows, articles }: { rows: ProdRow[]; articles: string[] })
       return;
     }
     if (!view) return;
-    const { p, rowHead, rowLabel, colLabel } = view;
-    if (!p.rowKeys.length) return alert(t("wvp.nothingToExport"));
-    downloadXlsx(`weaving_${report}`, [{
-      name,
-      header: [rowHead, ...p.colKeys.map(colLabel), t("wvp.total")],
-      rows: [
-        ...p.rowKeys.map((rk) => [rowLabel(rk), ...p.colKeys.map((ck) => at(p, rk, ck) || null), p.rowTotal.get(rk) || 0]),
-        [t("wvp.total"), ...p.colKeys.map((ck) => p.colTotal.get(ck) || 0), p.grand],
-      ],
-    }]);
+    if (!view.p.rowKeys.length) return alert(t("wvp.nothingToExport"));
+    downloadXlsx(`weaving_${report}`, [
+      pivotSheet(name, { ...view, extra: report === "byDate" ? headcount : [] }, t("wvp.total")),
+    ]);
   }
 
   return (
@@ -1147,23 +1084,18 @@ function ReportsTab({ rows, articles }: { rows: ProdRow[]; articles: string[] })
           ))}
         </div>
         <div className="flex-1" />
-        <select value={article} onChange={(e) => setArticle(e.target.value)} className={FILTER}>
-          <option value="">{t("wvp.allArticles")}</option>
-          {articles.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
+        <ComboSelect combos={combos} value={article} onChange={setArticle} />
         <SmallBtn icon={Download} onClick={exportReport}>{t("common.export")}</SmallBtn>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm overflow-auto max-h-[70vh]">
-        {rolls ? <RollsTable m={rolls.m} n={rolls.n} /> : view && <PivotTable {...view} />}
+        {rolls ? <RollsTable m={rolls.m} n={rolls.n} /> : view && <PivotTable {...view} extra={report === "byDate" ? headcount : undefined} />}
       </div>
     </div>
   );
 }
 
-function PivotTable({ p, rowHead, rowLabel, colLabel }: {
-  p: Pivot; rowHead: string; rowLabel: (k: string) => string; colLabel: (k: string) => string;
-}) {
+function PivotTable({ p, rowHead, rowLabel, colLabel, extra = [], onRow }: View & { onRow?: (k: string) => void }) {
   const t = useT();
   if (!p.rowKeys.length) return <div className="p-8 text-center text-slate-400">{t("wvp.empty")}</div>;
   return (
@@ -1171,6 +1103,7 @@ function PivotTable({ p, rowHead, rowLabel, colLabel }: {
       <thead className="bg-slate-50 sticky top-0 z-10">
         <tr>
           <th className={`${TH} text-left sticky left-0 bg-slate-50`}>{rowHead}</th>
+          {extra.map((x) => <th key={x.label} className={`${TH} text-right`}>{x.label}</th>)}
           {p.colKeys.map((c) => <th key={c} className={`${TH} text-right`}>{colLabel(c)}</th>)}
           <th className={`${TH} text-right bg-slate-100`}>{t("wvp.total")}</th>
         </tr>
@@ -1178,7 +1111,12 @@ function PivotTable({ p, rowHead, rowLabel, colLabel }: {
       <tbody>
         {p.rowKeys.map((rk) => (
           <tr key={rk} className="border-t border-slate-100 hover:bg-slate-50">
-            <td className={`${TD} font-medium sticky left-0 bg-white`}>{rowLabel(rk)}</td>
+            <td className={`${TD} font-medium sticky left-0 bg-white`}>
+              {onRow ? (
+                <button onClick={() => onRow(rk)} className="text-amber-700 hover:underline">{rowLabel(rk)}</button>
+              ) : rowLabel(rk)}
+            </td>
+            {extra.map((x) => <td key={x.label} className={`${TD} text-right`}>{fmt(x.of(rk))}</td>)}
             {p.colKeys.map((ck) => {
               const v = at(p, rk, ck);
               return <td key={ck} className={`${TD} text-right`}>{v ? fmt(v) : ""}</td>;
@@ -1190,6 +1128,7 @@ function PivotTable({ p, rowHead, rowLabel, colLabel }: {
       <tfoot className="bg-slate-100 font-semibold sticky bottom-0">
         <tr className="border-t border-slate-200">
           <td className={`${TD} sticky left-0 bg-slate-100`}>{t("wvp.total")}</td>
+          {extra.map((x) => <td key={x.label} className={`${TD} text-right`}>{fmt(x.total)}</td>)}
           {p.colKeys.map((ck) => <td key={ck} className={`${TD} text-right`}>{fmt(p.colTotal.get(ck) || 0)}</td>)}
           <td className={`${TD} text-right`}>{fmt(p.grand)}</td>
         </tr>
