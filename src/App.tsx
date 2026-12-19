@@ -158,6 +158,9 @@ import LoadingScannerPage from "./pages/LoadingScanner";
 import QrOrdersPage from "./pages/QrOrders";
 import WeavingWarehouse from "./pages/WeavingWarehouse";
 import WeavingProduction from "./pages/WeavingProduction";
+import WeavingImport from "./pages/WeavingImport";
+import { SmallBtn } from "./pages/weavingUi";
+import { canEditDepartment } from "./lib/access";
 import { TRANSLATIONS } from "./i18n/translations";
 import { defaultDateRange, monthCode, todayISO, uid } from "./lib/dates";
 import { exportToCSV } from "./lib/exportCsv";
@@ -3257,6 +3260,7 @@ function WeavingDepartmentHome({
 }) {
   const { setCurrentView, user } = ctx;
   const t = useT();
+  const [importing, setImporting] = useState(false);
   const units = [
     {
       id: "weave_production",
@@ -3280,9 +3284,17 @@ function WeavingDepartmentHome({
     <div className="space-y-6">
       <DepartmentHeader dept={dept} ctx={ctx} />
       <div>
-        <h3 className="font-semibold text-slate-700 mb-3">
-          {t("weaveHome.sections")}
-        </h3>
+        <div className="flex items-center justify-between gap-3 mb-3 max-w-2xl">
+          <h3 className="font-semibold text-slate-700">
+            {t("weaveHome.sections")}
+          </h3>
+          {/* One workbook fills both sections, so the import sits above them. */}
+          {canEditDepartment(user, "weaving") && (
+            <SmallBtn primary icon={FileSpreadsheet} onClick={() => setImporting(true)}>
+              {t("wvi.button")}
+            </SmallBtn>
+          )}
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
           {units.map((u) => {
             const Icon = u.icon;
@@ -3306,6 +3318,13 @@ function WeavingDepartmentHome({
           })}
         </div>
       </div>
+      {importing && (
+        <WeavingImport
+          operator={user?.name || user?.login || ""}
+          onClose={() => setImporting(false)}
+          onDone={() => {}}
+        />
+      )}
     </div>
   );
 }
