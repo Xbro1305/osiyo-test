@@ -153,6 +153,7 @@ import { LOGO_OSIYO_HOME, LOGO_PRINTING_DEPT } from "./assets/logos";
 import { STAGES } from "./config/stages";
 import { SortableTh, useSortableRows } from "./lib/sortable";
 import { LangContext, useLang, useT } from "./i18n/lang";
+import { toUzCyrillic } from "./i18n/uzCyrillic";
 import { ThemeContext, useTheme, useThemed } from "./theme/theme";
 import LoadingScannerPage from "./pages/LoadingScanner";
 import QrOrdersPage from "./pages/QrOrders";
@@ -286,12 +287,12 @@ function pathToView(pathname: string): any {
 // ============== APP ==============
 export default function App() {
   // Language and theme preferences — persisted in storage so they survive sessions.
-  const [lang, setLang] = useState("en");
+  const [lang, setLang] = useState("uz");
   const [theme, setTheme] = useState("light");
 
   // Guards the save effect below until the stored preferences have actually
   // been read. Without it the two effects race on mount: the save effect fires
-  // immediately with the INITIAL state ("en"/"light") and overwrites whatever
+  // immediately with the INITIAL state ("uz"/"light") and overwrites whatever
   // the user had chosen, before the async load has had a chance to apply it.
   // The symptom was that language and theme silently reset on every reload.
   const [prefsLoaded, setPrefsLoaded] = useState(false);
@@ -1583,9 +1584,9 @@ function LangThemeButtons({ compact = false }: { compact?: boolean }) {
         <button
           onClick={() => setLang("uz")}
           className={`px-2 py-1 rounded text-xs font-medium transition ${lang === "uz" ? (th.dark ? "bg-slate-700 text-white" : "bg-white text-slate-800 shadow-sm") : th.dark ? "text-slate-400" : "text-slate-500"}`}
-          title="O‘zbekcha"
+          title="Ўзбекча"
         >
-          UZ
+          ЎЗ
         </button>
       </div>
       <button
@@ -11988,7 +11989,7 @@ const QC_GUIDE = [
     },
     uz: {
       name: "5 Nega",
-      body: "Bitta gumon qilingan sababni oling va tizim yoki jarayon kamchiligiga yetguncha 'nega?' deb so'rang — hech qachon 'ishchi xato qildi'da to'xtamang, bu bir-ikki bosqich erta. Har qadamda dalilni yozing. Kerak bo'lsa beshtadan ortiq 'nega' qo'shishingiz mumkin. Asosiy sabab va o'tkazib yuborish sababi bilan yakunlanadi.",
+      body: "Bitta gumon qilingan sababni oling va tizim yoki jarayon kamchiligiga yetguncha 'nega?' deb so'rang — hech qachon «ishchi xato qildi»da to'xtamang, bu bir-ikki bosqich erta. Har qadamda dalilni yozing. Kerak bo'lsa beshtadan ortiq 'nega' qo'shishingiz mumkin. Asosiy sabab va o'tkazib yuborish sababi bilan yakunlanadi.",
     },
   },
   {
@@ -12046,7 +12047,7 @@ function QcGuide({ ctx }: { ctx: AppContext }) {
               <span>
                 {i + 1}. {m.en.name}{" "}
                 <span className="text-slate-400 font-normal">
-                  · {m.uz.name}
+                  · {toUzCyrillic(m.uz.name)}
                 </span>
               </span>
             </div>
@@ -12061,10 +12062,10 @@ function QcGuide({ ctx }: { ctx: AppContext }) {
               </div>
               <div className="md:border-l md:border-slate-100 md:pl-4">
                 <div className="text-[11px] uppercase tracking-wide text-slate-400 mb-1">
-                  O'zbekcha
+                  Ўзбекча
                 </div>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  {m.uz.body}
+                  {toUzCyrillic(m.uz.body)}
                 </p>
               </div>
             </div>

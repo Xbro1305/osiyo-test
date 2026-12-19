@@ -11,9 +11,12 @@
 //  Reports tab rebuilds the same pivots for any period.
 //
 //  Built the way the printing stations are: a data tab (filters, add, edit,
-//  delete, export) and a dashboard tab. Adds a "shift sheet" entry — one
+//  delete, export) and a dashboard tab. Adds a "tabel sheet" entry — one
 //  weaver, one day, all looms on one screen — because a day is ~130 rows and
 //  a modal per row would not keep up.
+//
+//  Roll length and grade are switched off for now — see ROLLS_ENABLED. Shifts
+//  are not used at all: the weaver is identified by the tabel number alone.
 //
 //  Rows live in the generic /records store under the `weave_prod` station key,
 //  so they work on both backends without a schema change. They are loaded
@@ -45,7 +48,7 @@ interface ProdRow {
   workshop: number; // № цеха
   loom: number; // станок
   tabel: string; // табельный номер ткача
-  shift: string; // "1" | "2" | "3" | ""
+  shift?: string; // not shown; only on imported and older rows
   meters: number;
   article: string;
   rollMeters?: number | null; // метр рулона — only on the row a roll came off
@@ -56,6 +59,11 @@ interface ProdRow {
 }
 
 const KEY = "rec_weave_prod:";
+
+// Off: roll metres, grade and the rolls report are hidden everywhere on the
+// page. Saved values are kept — editing a row carries them over untouched — so
+// turning this back on brings the history back too.
+const ROLLS_ENABLED: boolean = false;
 
 // Loom ranges per workshop, as in the September–December 2026 workbooks:
 // workshop 1 runs looms 1–48, workshop 2 runs 49–94.
@@ -78,14 +86,6 @@ const loomsOf = (workshop: number) => {
 };
 const workshopOfLoom = (loom: number) =>
   WORKSHOPS.find((w) => loom >= w.from && loom <= w.to)?.id ?? 0;
-
-// Tabel numbers are 3 digits with the shift as the first digit (101 → 1st
-// shift, 2xx → 2nd, 3xx → 3rd). Anything else (1001 in workshop 2) has no
-// shift encoded, so the operator picks it.
-function shiftOfTabel(tabel: string) {
-  const s = String(tabel || "").trim();
-  return /^[123]\d\d$/.test(s) ? s[0] : "";
-}
 
 // ============== HELPERS ==============
 const INPUT = "w-full p-2.5 border border-slate-300 rounded-lg text-sm";
@@ -419,9 +419,11 @@ export default function WeavingProduction({ ctx }: { ctx: AppContext }) {
         </div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className={`grid grid-cols-2 gap-3 ${ROLLS_ENABLED ? "md:grid-cols-4" : "md:grid-cols-3"}`}>
         <Stat label={t("wvp.stat.meters")} value={fmt(totals.meters)} icon={Layers} color="text-amber-600" />
-        <Stat label={t("wvp.stat.rolls")} value={fmt(totals.rolls)} icon={Rows3} color="text-indigo-600" />
+        {ROLLS_ENABLED && (
+          <Stat label={t("wvp.stat.rolls")} value={fmt(totals.rolls)} icon={Rows3} color="text-indigo-600" />
+        )}
         <Stat label={t("wvp.stat.weavers")} value={fmt(totals.tabels)} icon={Users} color="text-emerald-600" />
         <Stat label={t("wvp.stat.entries")} value={fmt(totals.entries)} icon={ClipboardList} color="text-slate-500" />
       </div>
@@ -471,7 +473,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
   askConfirm: AppContext["askConfirm"];
 }) {
   const t = useT();
-  const [f, setF] = useState({ workshop: "", shift: "", loom: "", tabel: "", article: "", rollsOnly: false });
+  const [f, setF] = useState({ workshop: "", loom: "", tabel: "", article: "", rollsOnly: false });
   const [shown, setShown] = useState(PAGE);
   const [editing, setEditing] = useState<ProdRow | null>(null);
   const [sheet, setSheet] = useState(false);
@@ -481,7 +483,6 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
       rows.filter(
         (r) =>
           (!f.workshop || String(r.workshop) === f.workshop) &&
-          (!f.shift || r.shift === f.shift) &&
           (!f.loom || String(r.loom) === f.loom.trim()) &&
           (!f.tabel || String(r.tabel) === f.tabel.trim()) &&
           (!f.article || r.article === f.article) &&
@@ -500,7 +501,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
 
   function blank(): ProdRow {
     return {
-      id: uid(), date: todayISO(), workshop: 1, loom: 0, tabel: "", shift: "",
+      id: uid(), date: todayISO(), workshop: 1, loom: 0, tabel: "",
       meters: 0, article: DEFAULT_ARTICLES[0], rollMeters: null, grade: "",
       notes: "", operator, createdAt: new Date().toISOString(),
     };
@@ -508,16 +509,17 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
 
   function exportRows() {
     if (!filtered.length) return alert(t("wvp.nothingToExport"));
-    // Same columns, same order as the "Дневной" sheet.
+    // Same columns, same order as the "Дневной" sheet of the workbook.
     downloadXlsx("weaving_production", [{
-      name: "Дневной",
-      header: ["Дата", "№ цеха", "Станок", "Табель", "Метр", "Артикуль", "Метр рулона", "Сорт"],
+      name: t("wvp.tab.data"),
+      header: [t("wvp.date"), t("wvp.workshop"), t("wvp.loom"), t("wvp.tabel"), t("wvp.meters"), t("wvp.article"),
+        ...(ROLLS_ENABLED ? [t("wvp.rollMeters"), t("wvp.grade")] : [])],
       rows: filtered
         .slice()
         // Oldest day first, as in the workbook; same order inside a day.
         .sort((a, b) => a.date.localeCompare(b.date) || rowOrder(a, b))
         .map((r) => [dmy(r.date), r.workshop, r.loom, num(r.tabel) || r.tabel, num(r.meters), r.article,
-          hasRoll(r) ? num(r.rollMeters) : null, r.grade || null]),
+          ...(ROLLS_ENABLED ? [hasRoll(r) ? num(r.rollMeters) : null, r.grade || null] : [])]),
     }]);
   }
 
@@ -528,12 +530,6 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
           <option value="">{t("wvp.allWorkshops")}</option>
           {WORKSHOPS.map((w) => (
             <option key={w.id} value={w.id}>{t("wvp.workshop")} {w.id}</option>
-          ))}
-        </select>
-        <select value={f.shift} onChange={(e) => setF({ ...f, shift: e.target.value })} className={FILTER}>
-          <option value="">{t("wvp.allShifts")}</option>
-          {["1", "2", "3"].map((s) => (
-            <option key={s} value={s}>{t("wvp.shift")} {s}</option>
           ))}
         </select>
         <input
@@ -548,14 +544,16 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
           <option value="">{t("wvp.allArticles")}</option>
           {articles.map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
-        <label className="text-sm text-slate-600 flex items-center gap-1.5">
-          <input type="checkbox" checked={f.rollsOnly} onChange={(e) => setF({ ...f, rollsOnly: e.target.checked })} />
-          {t("wvp.rollsOnly")}
-        </label>
+        {ROLLS_ENABLED && (
+          <label className="text-sm text-slate-600 flex items-center gap-1.5">
+            <input type="checkbox" checked={f.rollsOnly} onChange={(e) => setF({ ...f, rollsOnly: e.target.checked })} />
+            {t("wvp.rollsOnly")}
+          </label>
+        )}
         <div className="flex-1" />
         {canEdit && (
           <>
-            <SmallBtn primary icon={Rows3} onClick={() => setSheet(true)}>{t("wvp.shiftSheet")}</SmallBtn>
+            <SmallBtn primary icon={Rows3} onClick={() => setSheet(true)}>{t("wvp.tabelSheet")}</SmallBtn>
             <SmallBtn icon={Plus} onClick={() => setEditing(blank())}>{t("wvp.addRow")}</SmallBtn>
           </>
         )}
@@ -570,11 +568,10 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
               <th className={TH}>{t("wvp.workshop")}</th>
               <th className={TH}>{t("wvp.loom")}</th>
               <th className={TH}>{t("wvp.tabel")}</th>
-              <th className={TH}>{t("wvp.shift")}</th>
               <th className={`${TH} text-right`}>{t("wvp.meters")}</th>
               <th className={TH}>{t("wvp.article")}</th>
-              <th className={`${TH} text-right`}>{t("wvp.rollMeters")}</th>
-              <th className={TH}>{t("wvp.grade")}</th>
+              {ROLLS_ENABLED && <th className={`${TH} text-right`}>{t("wvp.rollMeters")}</th>}
+              {ROLLS_ENABLED && <th className={TH}>{t("wvp.grade")}</th>}
               {canEdit && <th className={TH} />}
             </tr>
           </thead>
@@ -585,11 +582,10 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
                 <td className={TD}>{r.workshop}</td>
                 <td className={`${TD} font-medium`}>{r.loom}</td>
                 <td className={TD}>{r.tabel}</td>
-                <td className={TD}>{r.shift}</td>
                 <td className={`${TD} text-right font-medium`}>{fmt(num(r.meters))}</td>
                 <td className={TD}>{r.article}</td>
-                <td className={`${TD} text-right`}>{hasRoll(r) ? fmt(num(r.rollMeters)) : ""}</td>
-                <td className={`${TD} text-xs text-slate-600`}>{r.grade}</td>
+                {ROLLS_ENABLED && <td className={`${TD} text-right`}>{hasRoll(r) ? fmt(num(r.rollMeters)) : ""}</td>}
+                {ROLLS_ENABLED && <td className={`${TD} text-xs text-slate-600`}>{r.grade}</td>}
                 {canEdit && (
                   <td className={`${TD} text-right`}>
                     <button onClick={() => setEditing(r)} className="p-1 text-slate-400 hover:text-amber-600" title={t("common.edit")}>
@@ -604,20 +600,20 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
             ))}
             {!filtered.length && (
               <tr>
-                <td colSpan={10} className="p-8 text-center text-slate-400">{t("wvp.empty")}</td>
+                <td colSpan={9} className="p-8 text-center text-slate-400">{t("wvp.empty")}</td>
               </tr>
             )}
           </tbody>
           {filtered.length > 0 && (
             <tfoot className="bg-slate-50 font-semibold">
               <tr className="border-t border-slate-200">
-                <td className={TD} colSpan={5}>
+                <td className={TD} colSpan={4}>
                   {t("wvp.total")} · {fmt(filtered.length)} {t("wvp.rowsWord")}
                 </td>
                 <td className={`${TD} text-right`}>{fmt(sum.m)}</td>
                 <td className={TD} />
-                <td className={`${TD} text-right`}>{fmt(sum.rm)}</td>
-                <td className={TD}>{fmt(sum.rolls)} {t("wvp.rollsWord")}</td>
+                {ROLLS_ENABLED && <td className={`${TD} text-right`}>{fmt(sum.rm)}</td>}
+                {ROLLS_ENABLED && <td className={TD}>{fmt(sum.rolls)} {t("wvp.rollsWord")}</td>}
                 {canEdit && <td />}
               </tr>
             </tfoot>
@@ -644,7 +640,7 @@ function DataTab({ rows, articles, canEdit, operator, onSave, onRemove, onDelete
         />
       )}
       {sheet && (
-        <ShiftSheet
+        <TabelSheet
           rows={rows}
           articles={articles}
           operator={operator}
@@ -680,7 +676,7 @@ function RowForm({ initial, articles, onCancel, onSave }: {
       setErr(t("wvp.err.required"));
       return;
     }
-    if (hasRoll(r) && !r.grade) {
+    if (ROLLS_ENABLED && hasRoll(r) && !r.grade) {
       setErr(t("wvp.err.grade"));
       return;
     }
@@ -728,18 +724,10 @@ function RowForm({ initial, articles, onCancel, onSave }: {
             <input
               value={r.tabel}
               inputMode="numeric"
-              onChange={(e) => {
-                const tabel = e.target.value;
-                set({ tabel, shift: shiftOfTabel(tabel) || r.shift });
-              }}
+              // A shift saved on an older row belonged to the old tabel number.
+              onChange={(e) => set({ tabel: e.target.value, shift: undefined })}
               className={INPUT}
             />
-          </Field>
-          <Field label={t("wvp.shift")}>
-            <select value={r.shift} onChange={(e) => set({ shift: e.target.value })} className={INPUT}>
-              <option value="">—</option>
-              {["1", "2", "3"].map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
           </Field>
           <Field label={t("wvp.meters")}>
             <input
@@ -755,23 +743,27 @@ function RowForm({ initial, articles, onCancel, onSave }: {
               </datalist>
             </Field>
           </div>
-          <Field label={t("wvp.rollMeters")}>
-            <input
-              type="number" min={0} inputMode="numeric" placeholder={t("wvp.rollHint")}
-              value={r.rollMeters || ""} onChange={(e) => set({ rollMeters: num(e.target.value) || null })} className={INPUT}
-            />
-          </Field>
-          <Field label={t("wvp.grade")}>
-            <select
-              value={r.grade || ""}
-              onChange={(e) => set({ grade: e.target.value })}
-              disabled={!hasRoll(r)}
-              className={`${INPUT} disabled:bg-slate-50`}
-            >
-              <option value="">—</option>
-              {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
-            </select>
-          </Field>
+          {ROLLS_ENABLED && (
+            <>
+              <Field label={t("wvp.rollMeters")}>
+                <input
+                  type="number" min={0} inputMode="numeric" placeholder={t("wvp.rollHint")}
+                  value={r.rollMeters || ""} onChange={(e) => set({ rollMeters: num(e.target.value) || null })} className={INPUT}
+                />
+              </Field>
+              <Field label={t("wvp.grade")}>
+                <select
+                  value={r.grade || ""}
+                  onChange={(e) => set({ grade: e.target.value })}
+                  disabled={!hasRoll(r)}
+                  className={`${INPUT} disabled:bg-slate-50`}
+                >
+                  <option value="">—</option>
+                  {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
+                </select>
+              </Field>
+            </>
+          )}
           <div className="col-span-2">
             <Field label={t("wvp.notes")}>
               <input value={r.notes || ""} onChange={(e) => set({ notes: e.target.value })} className={INPUT} />
@@ -785,14 +777,14 @@ function RowForm({ initial, articles, onCancel, onSave }: {
   );
 }
 
-// ============== SHIFT SHEET ==============
+// ============== TABEL SHEET ==============
 // One weaver, one day, every loom of the chosen workshop on one screen. Opens
 // pre-filled with what is already saved for that weaver and day, so it is also
 // how a day is corrected: change a figure and save, clear the metres to delete
 // the row.
 type Line = { id?: string; meters: string; article: string; rollMeters: string; grade: string };
 
-function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: {
+function TabelSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: {
   rows: ProdRow[];
   articles: string[];
   operator: string;
@@ -804,7 +796,6 @@ function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
   const [date, setDate] = useState(todayISO());
   const [workshop, setWorkshop] = useState(1);
   const [tabel, setTabel] = useState("");
-  const [shift, setShift] = useState("");
   const [article, setArticle] = useState(DEFAULT_ARTICLES[0]);
   // Edits are kept against the weaver/day/workshop they were typed for; once
   // any of the three changes the grid starts again from what is saved.
@@ -873,7 +864,7 @@ function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
         continue;
       }
       const roll = num(l.rollMeters);
-      if (roll > 0 && !l.grade) {
+      if (ROLLS_ENABLED && roll > 0 && !l.grade) {
         setErr(`${t("wvp.loom")} ${loom}: ${t("wvp.err.grade")}`);
         return;
       }
@@ -883,7 +874,6 @@ function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
         id: l.id || uid(),
         date, workshop, loom,
         tabel: tabel.trim(),
-        shift,
         meters,
         article: l.article || article,
         rollMeters: roll > 0 ? roll : null,
@@ -915,9 +905,9 @@ function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
   const SMALL = "w-full px-2 py-1.5 border border-slate-300 rounded text-sm";
 
   return (
-    <Modal title={t("wvp.shiftSheet")} onClose={onCancel} wide>
+    <Modal title={t("wvp.tabelSheet")} onClose={onCancel} wide>
       <form onSubmit={submit} className="space-y-3">
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <Field label={t("wvp.date")}>
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={INPUT} />
           </Field>
@@ -931,19 +921,9 @@ function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
               value={tabel}
               autoFocus
               inputMode="numeric"
-              onChange={(e) => {
-                setTabel(e.target.value);
-                const s = shiftOfTabel(e.target.value);
-                if (s) setShift(s);
-              }}
+              onChange={(e) => setTabel(e.target.value)}
               className={INPUT}
             />
-          </Field>
-          <Field label={t("wvp.shift")}>
-            <select value={shift} onChange={(e) => setShift(e.target.value)} className={INPUT}>
-              <option value="">—</option>
-              {["1", "2", "3"].map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
           </Field>
           <Field label={t("wvp.article")}>
             <select value={article} onChange={(e) => setArticle(e.target.value)} className={INPUT}>
@@ -966,8 +946,8 @@ function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
                 <th className={TH}>{t("wvp.loom")}</th>
                 <th className={TH}>{t("wvp.meters")}</th>
                 <th className={TH}>{t("wvp.article")}</th>
-                <th className={TH}>{t("wvp.rollMeters")}</th>
-                <th className={TH}>{t("wvp.grade")}</th>
+                {ROLLS_ENABLED && <th className={TH}>{t("wvp.rollMeters")}</th>}
+                {ROLLS_ENABLED && <th className={TH}>{t("wvp.grade")}</th>}
               </tr>
             </thead>
             <tbody>
@@ -993,23 +973,27 @@ function ShiftSheet({ rows, articles, operator, askConfirm, onCancel, onSave }: 
                         {articles.filter((a) => a !== article).map((a) => <option key={a} value={a}>{a}</option>)}
                       </select>
                     </td>
-                    <td className="px-1 py-1 w-28">
-                      <input
-                        type="number" min={0} inputMode="numeric" tabIndex={-1}
-                        value={l.rollMeters} onChange={(e) => setLine(loom, { rollMeters: e.target.value })}
-                        className={SMALL}
-                      />
-                    </td>
-                    <td className="px-1 py-1">
-                      <select
-                        value={l.grade} onChange={(e) => setLine(loom, { grade: e.target.value })}
-                        disabled={!(num(l.rollMeters) > 0)} tabIndex={-1}
-                        className={`${SMALL} disabled:bg-slate-50`}
-                      >
-                        <option value="">—</option>
-                        {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
-                      </select>
-                    </td>
+                    {ROLLS_ENABLED && (
+                      <>
+                        <td className="px-1 py-1 w-28">
+                          <input
+                            type="number" min={0} inputMode="numeric" tabIndex={-1}
+                            value={l.rollMeters} onChange={(e) => setLine(loom, { rollMeters: e.target.value })}
+                            className={SMALL}
+                          />
+                        </td>
+                        <td className="px-1 py-1">
+                          <select
+                            value={l.grade} onChange={(e) => setLine(loom, { grade: e.target.value })}
+                            disabled={!(num(l.rollMeters) > 0)} tabIndex={-1}
+                            className={`${SMALL} disabled:bg-slate-50`}
+                          >
+                            <option value="">—</option>
+                            {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
+                          </select>
+                        </td>
+                      </>
+                    )}
                   </tr>
                 );
               })}
@@ -1082,7 +1066,7 @@ function ReportsTab({ rows, articles }: { rows: ProdRow[]; articles: string[] })
     { id: "byDate", label: t("wvp.rep.byDate") },
     { id: "byTabel", label: t("wvp.rep.byTabel") },
     { id: "byWorkshop", label: t("wvp.rep.byWorkshop") },
-    { id: "rolls", label: t("wvp.rep.rolls") },
+    ...(ROLLS_ENABLED ? [{ id: "rolls" as const, label: t("wvp.rep.rolls") }] : []),
     { id: "byLoom", label: t("wvp.rep.byLoom") },
     { id: "loomByDate", label: t("wvp.rep.loomByDate") },
   ];
