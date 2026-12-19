@@ -10,15 +10,18 @@
 // falls back to English, then to the caller's fallback, then to the key itself.
 // ---------------------------------------------------------------------------
 
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo } from "react";
+import type { ReactNode } from "react";
 
 import { TRANSLATIONS } from "./translations";
 import { dictToUzCyrillic } from "./uzCyrillic";
 
-// "uz" is shown in Cyrillic; translations.ts keeps the Latin source text.
+// Uzbek is Latin on the site and Cyrillic in the weaving department, which
+// reads it through UzCyrillicScope. Both come from the one Latin dictionary.
 const DICTS: Record<string, Record<string, string>> = {
   en: TRANSLATIONS.en,
-  uz: dictToUzCyrillic(TRANSLATIONS.uz),
+  uz: TRANSLATIONS.uz,
+  "uz-cyrl": dictToUzCyrillic(TRANSLATIONS.uz),
 };
 
 export const LangContext = createContext<{ lang: string; setLang: (l: string) => void }>({
@@ -30,6 +33,13 @@ export function useT() {
   const { lang } = useContext(LangContext);
   return (key: string, fallback?: string): string =>
     DICTS[lang]?.[key] || DICTS.en[key] || fallback || key;
+}
+
+// Everything inside is in Uzbek Cyrillic, whichever language is chosen.
+export function UzCyrillicScope({ children }: { children: ReactNode }) {
+  const { setLang } = useContext(LangContext);
+  const value = useMemo(() => ({ lang: "uz-cyrl", setLang }), [setLang]);
+  return <LangContext.Provider value={value}>{children}</LangContext.Provider>;
 }
 
 export function useLang() {

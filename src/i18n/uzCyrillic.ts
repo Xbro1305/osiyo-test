@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // Uzbek Latin → Uzbek Cyrillic.
 //
-// The Uzbek UI is shown in Cyrillic. The strings in translations.ts stay in
-// Latin and are converted once at load, so there is a single Uzbek text to
-// maintain and a new key needs no second entry.
+// The weaving department is shown in Cyrillic, the rest of the site in Latin.
+// The strings in translations.ts are Latin and are converted once at load, so
+// there is a single Uzbek text to maintain and a new key needs no second entry.
 //
 // Letters convert by rule. Words that the rules get wrong — loanwords with
 // their own Cyrillic spelling, and names that stay in Latin — are listed below.

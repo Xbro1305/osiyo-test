@@ -152,8 +152,7 @@ import { DEPARTMENTS } from "./config/departments";
 import { LOGO_OSIYO_HOME, LOGO_PRINTING_DEPT } from "./assets/logos";
 import { STAGES } from "./config/stages";
 import { SortableTh, useSortableRows } from "./lib/sortable";
-import { LangContext, useLang, useT } from "./i18n/lang";
-import { toUzCyrillic } from "./i18n/uzCyrillic";
+import { LangContext, UzCyrillicScope, useLang, useT } from "./i18n/lang";
 import { ThemeContext, useTheme, useThemed } from "./theme/theme";
 import LoadingScannerPage from "./pages/LoadingScanner";
 import QrOrdersPage from "./pages/QrOrders";
@@ -287,12 +286,12 @@ function pathToView(pathname: string): any {
 // ============== APP ==============
 export default function App() {
   // Language and theme preferences — persisted in storage so they survive sessions.
-  const [lang, setLang] = useState("uz");
+  const [lang, setLang] = useState("en");
   const [theme, setTheme] = useState("light");
 
   // Guards the save effect below until the stored preferences have actually
   // been read. Without it the two effects race on mount: the save effect fires
-  // immediately with the INITIAL state ("uz"/"light") and overwrites whatever
+  // immediately with the INITIAL state ("en"/"light") and overwrites whatever
   // the user had chosen, before the async load has had a chance to apply it.
   // The symptom was that language and theme silently reset on every reload.
   const [prefsLoaded, setPrefsLoaded] = useState(false);
@@ -1584,9 +1583,9 @@ function LangThemeButtons({ compact = false }: { compact?: boolean }) {
         <button
           onClick={() => setLang("uz")}
           className={`px-2 py-1 rounded text-xs font-medium transition ${lang === "uz" ? (th.dark ? "bg-slate-700 text-white" : "bg-white text-slate-800 shadow-sm") : th.dark ? "text-slate-400" : "text-slate-500"}`}
-          title="Ўзбекча"
+          title="O‘zbekcha"
         >
-          ЎЗ
+          UZ
         </button>
       </div>
       <button
@@ -1966,12 +1965,17 @@ function Shell({ ctx }: CtxProps) {
         {safeView.type === "store_payments" && !isOperator && (
           <StorePaymentsView ctx={ctx} />
         )}
-        {/* ===== Weaving sub-views ===== */}
+        {/* ===== Weaving sub-views — in Uzbek Cyrillic whatever the
+            site language is; the rest of the site is not. ===== */}
         {safeView.type === "weave_warehouse" && !isOperator && (
-          <WeavingWarehouse ctx={ctx} />
+          <UzCyrillicScope>
+            <WeavingWarehouse ctx={ctx} />
+          </UzCyrillicScope>
         )}
         {safeView.type === "weave_production" && !isOperator && (
-          <WeavingProduction ctx={ctx} />
+          <UzCyrillicScope>
+            <WeavingProduction ctx={ctx} />
+          </UzCyrillicScope>
         )}
         {/* Records pileup — admin batch archive page. */}
         {safeView.type === "archive" && !isOperator && (
@@ -2468,7 +2472,11 @@ function DepartmentRouter({
   if (departmentId === "store")
     return <StoreDepartmentHome ctx={ctx} dept={dept} />;
   if (departmentId === "weaving")
-    return <WeavingDepartmentHome ctx={ctx} dept={dept} />;
+    return (
+      <UzCyrillicScope>
+        <WeavingDepartmentHome ctx={ctx} dept={dept} />
+      </UzCyrillicScope>
+    );
   return <PlaceholderDepartmentHome ctx={ctx} dept={dept} />;
 }
 
@@ -11989,7 +11997,7 @@ const QC_GUIDE = [
     },
     uz: {
       name: "5 Nega",
-      body: "Bitta gumon qilingan sababni oling va tizim yoki jarayon kamchiligiga yetguncha 'nega?' deb so'rang — hech qachon «ishchi xato qildi»da to'xtamang, bu bir-ikki bosqich erta. Har qadamda dalilni yozing. Kerak bo'lsa beshtadan ortiq 'nega' qo'shishingiz mumkin. Asosiy sabab va o'tkazib yuborish sababi bilan yakunlanadi.",
+      body: "Bitta gumon qilingan sababni oling va tizim yoki jarayon kamchiligiga yetguncha 'nega?' deb so'rang — hech qachon 'ishchi xato qildi'da to'xtamang, bu bir-ikki bosqich erta. Har qadamda dalilni yozing. Kerak bo'lsa beshtadan ortiq 'nega' qo'shishingiz mumkin. Asosiy sabab va o'tkazib yuborish sababi bilan yakunlanadi.",
     },
   },
   {
@@ -12047,7 +12055,7 @@ function QcGuide({ ctx }: { ctx: AppContext }) {
               <span>
                 {i + 1}. {m.en.name}{" "}
                 <span className="text-slate-400 font-normal">
-                  · {toUzCyrillic(m.uz.name)}
+                  · {m.uz.name}
                 </span>
               </span>
             </div>
@@ -12062,10 +12070,10 @@ function QcGuide({ ctx }: { ctx: AppContext }) {
               </div>
               <div className="md:border-l md:border-slate-100 md:pl-4">
                 <div className="text-[11px] uppercase tracking-wide text-slate-400 mb-1">
-                  Ўзбекча
+                  O'zbekcha
                 </div>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  {toUzCyrillic(m.uz.body)}
+                  {m.uz.body}
                 </p>
               </div>
             </div>
