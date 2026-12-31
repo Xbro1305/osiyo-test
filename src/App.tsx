@@ -26025,7 +26025,12 @@ function StoreStockView({ ctx }: CtxProps) {
         m[key] = {
           key,
           kind,
-          designId: kind === "design" ? r.designId : undefined,
+          // The remainder bin keeps its "remainder" sentinel too: the
+          // correction modal copies row.designId onto the record it writes,
+          // and without the sentinel that record fell into the fabric
+          // bucket instead of back into this row.
+          designId:
+            kind === "design" || kind === "remainder" ? r.designId : undefined,
           designNumber: d?.designNumber,
           designName: d?.name,
           hexColor: kind === "color" ? r.hexColor : undefined,
@@ -27236,7 +27241,9 @@ function StoreStockView({ ctx }: CtxProps) {
                   qty: Math.abs(delta),
                   unit: "meters",
                   rollLines: [],
-                  extraMeters: Math.abs(delta),
+                  // A meters-unit stock-in already counts its whole qty as
+                  // loose; extraMeters on top of it counted the piece twice.
+                  extraMeters: 0,
                   costPerMeter: 0,
                   costPrice: 0,
                   notes: noteBase,
@@ -27267,7 +27274,11 @@ function StoreStockView({ ctx }: CtxProps) {
                   paidAmount: 0,
                   paymentMethod: "",
                   notes: noteBase,
-                  rollLines: [],
+                  // Loose-meter line (length=0): the on-hand math takes the
+                  // meters out of the row's loose figure only when it sees
+                  // one. With no lines the total dropped but the "bo'lak"
+                  // figure beside it stayed where it was.
+                  rollLines: [{ length: 0, qty: Math.abs(delta) }],
                   correction: true,
                 } as any;
                 await saveStoreSale(sale);
