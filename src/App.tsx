@@ -26106,12 +26106,17 @@ function StoreStockView({ ctx }: CtxProps) {
       // can show "99 rolls × 30m + 360m loose" honestly. If a record
       // has extraMeters, that's the loose portion; the roll portion
       // is Σ(rollLines).
-      row.looseMeters += Number(r.extraMeters) || 0;
+      //
       // Non-roll stock-ins (unit=meters) contribute their whole qty as
-      // loose. Otherwise the rolls-vs-meters reconciliation would show
-      // the whole thing as "unaccounted".
+      // loose — and ONLY their qty, the same figure stockInMeters() puts
+      // into inQty. Older on-hand corrections wrote unit=meters with
+      // extraMeters = qty as well; adding both counted the piece twice,
+      // and once the real meters were sold a phantom "+Nm loose" stayed
+      // on a row whose on-hand was 0.
       if (r.unit === "meters") {
         row.looseMeters += Number(r.qty) || 0;
+      } else {
+        row.looseMeters += Number(r.extraMeters) || 0;
       }
       const cpm = getFabricCost(
         r.stockFabricType,
@@ -26225,6 +26230,12 @@ function StoreStockView({ ctx }: CtxProps) {
         row.outQty += legacyMeters > 0 ? legacyMeters : Number(s.qty) || 0;
         row.outRevenue += Number(s.totalAmount) || 0;
         applyRollLines(row, legacyLines, -1);
+        // An old meters sale with no lines at all still took meters off
+        // the loose piece — there were no rolls for it to come from.
+        // Without this the on-hand dropped and the loose figure did not.
+        if (legacyMeters === 0 && (s as any).unit === "meters") {
+          row.looseMeters -= Number(s.qty) || 0;
+        }
       }
     }
 
@@ -28887,13 +28898,17 @@ function SaleForm({
       // We surface it in the picker under a sentinel length of 0. The
       // "qty" in this pseudo-length is METERS (not rolls). Sale picker
       // renders it with a "loose" affordance instead of the roll +/- UI.
+      // A meters-unit record is loose qty and nothing else; extraMeters
+      // is the loose piece of a ROLLS record. Old on-hand corrections set
+      // both on a meters record, which offered the same meters for sale
+      // twice. Same rule as the Current Stock page.
       let looseMeters = 0;
       if (r.unit === "meters") {
         // Whole record is loose meters — qty is the meter count.
         looseMeters += Number(r.qty) || 0;
+      } else {
+        looseMeters += Number(r.extraMeters) || 0;
       }
-      // extraMeters always adds a loose piece, regardless of unit.
-      looseMeters += Number(r.extraMeters) || 0;
       if (looseMeters > 0) {
         g.lengths[0] = (g.lengths[0] || 0) + looseMeters;
       }
@@ -28937,6 +28952,10 @@ function SaleForm({
           const qty = Number(ln.qty) || 0;
           if (len < 0 || qty <= 0) continue;
           g.lengths[len] = (g.lengths[len] || 0) - qty;
+        }
+        // An old meters sale with no lines came off the loose piece.
+        if (!lines.length && (sale as any).unit === "meters") {
+          g.lengths[0] = (g.lengths[0] || 0) - (Number((sale as any).qty) || 0);
         }
       }
     }
